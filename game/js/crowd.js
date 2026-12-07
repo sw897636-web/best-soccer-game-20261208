@@ -49,18 +49,24 @@ export function drawCrowd(ctx, crowd, time) {
   ctx.fillRect(PITCH.x - 64, PITCH.y - 78, PITCH.w + 128, 6);
   ctx.fillRect(PITCH.x - 64, PITCH.y + PITCH.h + 72, PITCH.w + 128, 6);
   for (const fan of crowd.fans) {
-    const bounce = crowd.excitement > 0.6
-      ? Math.abs(Math.sin(time / 130 + fan.phase)) * 10 * crowd.excitement * fan.jump
-      : Math.abs(Math.sin(time / 700 + fan.phase)) * 1.5;
+    // Each fan keeps the colour it was born with — it never changes per
+    // frame — and bounces gently, so the stands read as a crowd, not static.
+    const excited = crowd.excitement > 0.6;
+    const bounce = excited
+      ? Math.abs(Math.sin(time / 320 + fan.phase)) * 6 * crowd.excitement * fan.jump
+      : Math.abs(Math.sin(time / 900 + fan.phase)) * 1.2;
     ctx.fillStyle = fan.color;
     ctx.beginPath();
     ctx.arc(fan.x, fan.y - bounce, 4.5, 0, Math.PI * 2);
     ctx.fill();
-    if (fan.flag && crowd.excitement > 0.6) {
+    if (fan.flag) {
+      ctx.save();
+      ctx.globalAlpha = 0.35 + 0.65 * crowd.excitement;
       ctx.fillStyle = fan.color;
       ctx.fillRect(fan.x + 3, fan.y - bounce - 14, 9, 6);
       ctx.fillStyle = '#92400e';
       ctx.fillRect(fan.x + 3, fan.y - bounce - 14, 1.5, 14);
+      ctx.restore();
     }
   }
 }
@@ -89,13 +95,21 @@ export function spawnConfetti(particles, x, y) {
     });
   }
 }
-export function updateConfetti(particles) {
+export function updateConfetti(particles, frameScale) {
+  const f = frameScale || 1;
   for (let i = particles.length - 1; i >= 0; i--) {
     const pt = particles[i];
-    pt.x += pt.vx;
-    pt.y += pt.vy;
-    pt.rot += pt.vr;
-    pt.life -= 1;
-    if (pt.life <= 0 || pt.y > VIEW_H) particles.splice(i, 1);
+    pt.x += pt.vx * f;
+    pt.y += pt.vy * f;
+    pt.rot += pt.vr * f;
+    pt.life -= f;
+    // Confetti stays on the pitch: never over the scoreboard or the hints.
+    if (pt.life <= 0 || pt.y > PITCH.y + PITCH.h - 6) {
+      particles.splice(i, 1);
+      continue;
+    }
+    if (pt.x < PITCH.x + 4) pt.x = PITCH.x + 4;
+    if (pt.x > PITCH.x + PITCH.w - 4) pt.x = PITCH.x + PITCH.w - 4;
+    if (pt.y < PITCH.y + 4) pt.y = PITCH.y + 4;
   }
 }

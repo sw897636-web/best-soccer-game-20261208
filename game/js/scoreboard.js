@@ -11,12 +11,13 @@ export function drawScoreboard(ctx, match) {
   const w = 560;
   const x = (VIEW_W - w) / 2;
   const y = 10;
+  const h = 78;
   ctx.fillStyle = 'rgba(10,20,14,0.88)';
-  roundRect(ctx, x, y, w, 58, 10);
+  roundRect(ctx, x, y, w, h, 10);
   ctx.fill();
   ctx.strokeStyle = 'rgba(255,255,255,0.25)';
   ctx.lineWidth = 1;
-  roundRect(ctx, x, y, w, 58, 10);
+  roundRect(ctx, x, y, w, h, 10);
   ctx.stroke();
   ctx.textBaseline = 'middle';
   ctx.fillStyle = TEAMS.home.shirt;
@@ -46,29 +47,39 @@ export function drawScoreboard(ctx, match) {
   ctx.textAlign = 'left';
   ctx.fillStyle = '#d1d5db';
   ctx.font = '13px sans-serif';
+  // Flow and the controlled player's stamina live inside the scoreboard
+  // panel now: the old top-left spot sat on top of the crowd.
   const flowLabel = match.flow >= 3 ? `FLOW x${match.flow} — shots boosted!` : `Flow x${match.flow} — link 3 passes to boost shots`;
-  ctx.fillText(flowLabel, 16, 26);
+  ctx.fillText(flowLabel, x + 14, y + h - 10);
   if (match.controlled) {
     const p = match.controlled;
+    ctx.textAlign = 'right';
     ctx.fillStyle = '#ffffff';
     ctx.font = 'bold 12px sans-serif';
-    ctx.fillText(`${p.name}  #${p.number}  stamina`, 16, 46);
+    ctx.fillText(`${p.name}  #${p.number}  stamina`, x + w - 14, y + h - 24);
     ctx.fillStyle = 'rgba(0,0,0,0.6)';
-    ctx.fillRect(16, 54, 150, 8);
+    ctx.fillRect(x + w - 174, y + h - 16, 160, 8);
     ctx.fillStyle = p.stamina > 40 ? '#4ade80' : p.stamina > 20 ? '#facc15' : '#ef4444';
-    ctx.fillRect(16, 54, 150 * (p.stamina / 100), 8);
+    ctx.fillRect(x + w - 174, y + h - 16, 160 * (p.stamina / 100), 8);
+  }
+  if (match.muted) {
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#facc15';
+    ctx.font = 'bold 12px sans-serif';
+    ctx.fillText('MUTED', x + 14, y + 12);
   }
   ctx.textAlign = 'right';
   ctx.fillStyle = '#d1d5db';
   ctx.font = '12px sans-serif';
-  ctx.fillText('WASD move · Shift sprint · J pass · K shoot · Click: pass / shoot · P pause · M mute', VIEW_W - 16, VIEW_H - 12);
+  ctx.fillText('WASD move · tap pitch to run · J pass · K shoot · Click: pass / shoot · P pause · M mute', VIEW_W - 16, VIEW_H - 12);
   void MATCH_SECONDS;
 }
 export function drawBanner(ctx, text, sub, progress) {
   const w = 520;
   const h = 110;
   const x = (VIEW_W - w) / 2;
-  const y = 210;
+  // High on the pitch, clear of the pause panel at the bottom.
+  const y = 130;
   const alpha = progress < 0.15 ? progress / 0.15 : progress > 0.8 ? (1 - progress) / 0.2 : 1;
   ctx.save();
   ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
@@ -105,7 +116,8 @@ export function drawTitle(ctx, time) {
   ctx.fillStyle = '#d1d5db';
   ctx.fillText('Move with WASD or arrows. Hold Shift to sprint — sprinting drains stamina.', VIEW_W / 2, 320);
   ctx.fillText('J passes to a team-mate, K shoots, or click the pitch to pass or shoot there.', VIEW_W / 2, 348);
-  ctx.fillText('Link 3 passes to build FLOW and boost your shots. First to the final whistle wins.', VIEW_W / 2, 376);
+  ctx.fillText('Touch or mouse only: tap the pitch to run there, drag to steer, tap the goal to shoot.', VIEW_W / 2, 376);
+  ctx.fillText('Link 3 passes to build FLOW and boost your shots. First to the final whistle wins.', VIEW_W / 2, 404);
   const pulse = 0.6 + 0.4 * Math.sin(time / 300);
   ctx.fillStyle = `rgba(255,209,102,${pulse})`;
   ctx.font = 'bold 30px sans-serif';
@@ -135,19 +147,30 @@ export function drawFullTime(ctx, match) {
   ctx.fillText(`Passes completed: ${match.passes}   Shots: ${match.shots}   Goals: ${match.score.home + match.score.away}`, VIEW_W / 2, 396);
   ctx.fillStyle = '#ffd166';
   ctx.font = 'bold 24px sans-serif';
-  ctx.fillText('Press R to play again', VIEW_W / 2, 460);
+  ctx.fillText('Press R or tap to play again', VIEW_W / 2, 460);
 }
 export function drawPaused(ctx) {
-  ctx.fillStyle = 'rgba(8,18,12,0.6)';
-  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  // A small panel at the bottom of the screen, never stacked on the GOAL
+  // banner at the top.
+  const w = 340;
+  const h = 96;
+  const x = (VIEW_W - w) / 2;
+  const y = VIEW_H - h - 24;
+  ctx.fillStyle = 'rgba(8,18,12,0.85)';
+  roundRect(ctx, x, y, w, h, 12);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.lineWidth = 1;
+  roundRect(ctx, x, y, w, h, 12);
+  ctx.stroke();
   ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 44px sans-serif';
+  ctx.font = 'bold 34px sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('PAUSED', VIEW_W / 2, VIEW_H / 2 - 10);
-  ctx.font = '18px sans-serif';
+  ctx.fillText('PAUSED', VIEW_W / 2, y + 32);
+  ctx.font = '16px sans-serif';
   ctx.fillStyle = '#d1d5db';
-  ctx.fillText('Press P to resume', VIEW_W / 2, VIEW_H / 2 + 32);
+  ctx.fillText('Press P or tap Pause to resume', VIEW_W / 2, y + 68);
 }
 function roundRect(ctx, x, y, w, h, r) {
   ctx.beginPath();

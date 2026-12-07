@@ -3,7 +3,7 @@
 import {
   PITCH, PLAYER_RADIUS, BASE_SPEED, SPRINT_MULT, STAMINA_DRAIN, STAMINA_REGEN,
   STAMINA_FLOOR, TEAMS, FORMATIONS, PLAYER_NAMES, SHOT_SPEED, FLOW_SHOT_BONUS,
-  GOAL_MOUTH,
+  GOAL_MOUTH, GK_SAVE_RADIUS, GK_INTERCEPT_RANGE, MIN_PLAYER_GAP,
 } from './config.js';
 export function createTeams() {
   const players = [];
@@ -83,15 +83,16 @@ function clampToPitch(p) {
   p.x = Math.max(PITCH.x - 6, Math.min(PITCH.x + PITCH.w + 6, p.x));
   p.y = Math.max(PITCH.y - 6, Math.min(PITCH.y + PITCH.h + 6, p.y));
 }
-function movePlayer(p, dx, dy, sprint) {
-  let speed = BASE_SPEED;
+function movePlayer(p, dx, dy, sprint, f) {
+  const scale = f || 1;
+  let speed = BASE_SPEED * scale;
   p.sprinting = false;
   if (sprint && p.stamina > STAMINA_FLOOR) {
     speed *= SPRINT_MULT;
     p.sprinting = true;
-    p.stamina = Math.max(0, p.stamina - STAMINA_DRAIN);
+    p.stamina = Math.max(0, p.stamina - STAMINA_DRAIN * scale);
   } else {
-    p.stamina = Math.min(100, p.stamina + STAMINA_REGEN);
+    p.stamina = Math.min(100, p.stamina + STAMINA_REGEN * scale);
   }
   if (p.stamina < STAMINA_FLOOR) speed *= 0.85;
   const len = Math.hypot(dx, dy);
@@ -101,23 +102,25 @@ function movePlayer(p, dx, dy, sprint) {
     p.faceX = dx / len;
     p.faceY = dy / len;
   } else {
-    p.vx *= 0.7;
-    p.vy *= 0.7;
+    const decay = Math.pow(0.7, scale);
+    p.vx *= decay;
+    p.vy *= decay;
   }
   p.x += p.vx;
   p.y += p.vy;
   clampToPitch(p);
 }
-function steerToward(p, tx, ty, speedScale, sprint) {
+function steerToward(p, tx, ty, speedScale, sprint, f) {
   const dx = tx - p.x;
   const dy = ty - p.y;
   const d = Math.hypot(dx, dy);
   if (d < 4) {
-    p.vx *= 0.7;
-    p.vy *= 0.7;
+    const decay = Math.pow(0.7, f || 1);
+    p.vx *= decay;
+    p.vy *= decay;
     return;
   }
-  movePlayer(p, dx / d, dy / d, sprint);
+  movePlayer(p, dx / d, dy / d, sprint, f);
 }
 function goalkeeperSpot(p, ball) {
   const team = TEAMS[p.team];
@@ -140,60 +143,120 @@ function supportSpot(p, ball, hasBall) {
     y: hy + (ball.y - hy) * pull,
   };
 }
-export function updatePlayers(players, ball, input, controlled, hasBallHome, dt) {
+export function updatePlayers(players, ball, input, controlled, hasBallHome, dt, frameScale) {
+  const f = frameScale || 1;
   for (const p of players) {
-    if (p.tackleCooldown > 0) p.tackleCooldown -= 1;
-    if (p.aiPause > 0) p.aiPause -= 1;
+    if (p.tackleCooldown > 0) p.tackleCooldown -= f;
+    if (p.aiPause > 0) p.aiPause -= f;
   }
   const carrier = ball.carrier;
   for (const p of players) {
     if (p === controlled) continue;
     if (p.role === 'GK') {
       const spot = goalkeeperSpot(p, ball);
+      // A shot flying at this keeper's goal: dive for where it will arrive —
+      // but only once it is close enough to react to, and the keeper guesses
+      // the arrival point with an error, so well-placed shots beat them.
+      if (ball.isShot && !ball.carrier) {
+        const goalX = TEAMS[p.team].goalX;
+        const headingHere = (goalX < PITCH.x + PITCH.w / 2 && ball.vx < 0)
+          || (goalX > PITCH.x + PITCH.w / 2 && ball.vx > 0);
+        const closeEnough = Math.abs(ball.x - goalX) < GK_INTERCEPT_RANGE;
+        if (headingHere && closeEnough && Math.abs(ball.vx) > 1) {
+          const frames = Math.max(0, (goalX - ball.x) / ball.vx);
+          const arriveY = ball.y + ball.vy * Math.min(frames, 40) + (ball.gkError || 0);
+          steerToward(p, goalX + (TEAMS[p.team].attackDir > 0 ? 14 : -14), arriveY, 1, true, f);
+          continue;
+        }
+      }
       const ballNear = Math.abs(ball.x - TEAMS[p.team].goalX) < 190 && Math.abs(ball.y - p.y) < 110;
-      if (!ball.carrier && ballNear && ball.z < 10) steerToward(p, ball.x, ball.y, 1, false);
-      else steerToward(p, spot.x, spot.y, 1, false);
+      if (!ball.carrier && ballNear && ball.z < 10) steerToward(p, ball.x, ball.y, 1, false, f);
+      else steerToward(p, spot.x, spot.y, 1, false, f);
       continue;
     }
     if (!ball.carrier && ball.passTarget === p) {
-      steerToward(p, ball.x, ball.y, 1, false);
+      steerToward(p, ball.x, ball.y, 1, false, f);
       continue;
     }
     const myTeamHasBall = carrier && carrier.team === p.team;
     if (!carrier) {
       const closest = nearestToBall(players, ball, p.team);
       if (closest === p) {
-        steerToward(p, ball.x, ball.y, 1, true);
+        steerToward(p, ball.x, ball.y, 1, true, f);
       } else {
         const spot = supportSpot(p, ball, false);
-        steerToward(p, spot.x, spot.y, 1, false);
+        steerToward(p, spot.x, spot.y, 1, false, f);
       }
       continue;
     }
     if (myTeamHasBall) {
       if (carrier === p) {
-        if (p.team === 'away') aiDribble(p, players, ball);
+        if (p.team === 'away') aiDribble(p, players, ball, f);
         continue;
       }
       const spot = supportSpot(p, ball, true);
       const lane = p.role === 'FW' ? 60 : 0;
-      steerToward(p, spot.x + TEAMS[p.team].attackDir * lane, spot.y, 1, false);
+      steerToward(p, spot.x + TEAMS[p.team].attackDir * lane, spot.y, 1, false, f);
     } else {
       const closest = nearestToBall(players, ball, p.team);
       if (closest === p) {
-        steerToward(p, ball.x, ball.y, 1, true);
+        steerToward(p, ball.x, ball.y, 1, true, f);
       } else {
         const spot = supportSpot(p, ball, false);
-        steerToward(p, spot.x, spot.y, 1, false);
+        steerToward(p, spot.x, spot.y, 1, false, f);
       }
     }
   }
   if (controlled) {
-    const mv = input.moveVector();
-    movePlayer(controlled, mv.x, mv.y, input.isDown('sprint'));
+    // Tap-to-run: a touch target steers the controlled player until reached.
+    const touch = input.getTouchTarget ? input.getTouchTarget() : null;
+    if (touch && touch.active) {
+      const dx = touch.x - controlled.x;
+      const dy = touch.y - controlled.y;
+      const d = Math.hypot(dx, dy);
+      if (d < 14) {
+        if (input.clearTouchTarget) input.clearTouchTarget();
+        movePlayer(controlled, 0, 0, false, f);
+      } else {
+        steerToward(controlled, touch.x, touch.y, 1, false, f);
+      }
+    } else {
+      const mv = input.moveVector();
+      movePlayer(controlled, mv.x, mv.y, input.isDown('sprint'), f);
+    }
+  }
+  separatePlayers(players, ball);
+}
+function separatePlayers(players, ball) {
+  // Nobody stands inside anyone else: push overlapping players apart.
+  // Except the ball carrier against an opponent: a tackle needs contact, so
+  // the presser is allowed to close in — otherwise separation would shove
+  // the carrier backwards every frame and tackles could never land.
+  const carrier = ball ? ball.carrier : null;
+  for (let i = 0; i < players.length; i++) {
+    for (let j = i + 1; j < players.length; j++) {
+      const a = players[i];
+      const b = players[j];
+      if (carrier && a.team !== b.team && (a === carrier || b === carrier)) continue;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const d = Math.hypot(dx, dy);
+      if (d < MIN_PLAYER_GAP && d > 0.01) {
+        const push = (MIN_PLAYER_GAP - d) / 2;
+        const nx = dx / d;
+        const ny = dy / d;
+        a.x -= nx * push;
+        a.y -= ny * push;
+        b.x += nx * push;
+        b.y += ny * push;
+        clampToPitch(a);
+        clampToPitch(b);
+      }
+    }
   }
 }
-function aiDribble(p, players, ball) {
+function aiDribble(p, players, ball, f) {
+  const scale = f || 1;
   const team = TEAMS[p.team];
   const goal = { x: team.attackDir > 0 ? PITCH.x + PITCH.w : PITCH.x, y: PITCH.y + PITCH.h / 2 };
   const distGoal = Math.hypot(goal.x - p.x, goal.y - p.y);
@@ -203,18 +266,21 @@ function aiDribble(p, players, ball) {
     p.aiShoot = true;
     return;
   }
-  if (pressure < 34 && Math.random() < 0.06) {
+  if (pressure < 34 && Math.random() < 0.06 * scale) {
     p.aiPass = true;
     return;
   }
   const open = Math.sin(Date.now() / 900 + p.number) * 40;
-  steerToward(p, goal.x, goal.y + open, 1, pressure < 60);
+  steerToward(p, goal.x, goal.y + open, 1, pressure < 60, scale);
 }
 export function tryTrap(players, ball) {
   if (ball.carrier || ball.z > 14) return null;
   const speed = Math.hypot(ball.vx, ball.vy);
   for (const p of players) {
     const d = Math.hypot(p.x - ball.x, p.y - ball.y);
+    // A goalkeeper smothers a shot: unlike an outfield trap, a shot is
+    // caught at full speed when it reaches their gloves.
+    if (p.role === 'GK' && ball.isShot && d < GK_SAVE_RADIUS) return p;
     if (d < 20 && (speed < 7.5 || (ball.passTarget === p && d < 26))) {
       return p;
     }
@@ -276,7 +342,7 @@ export function shotPower(flow) {
   if (flow >= 3) power *= 1 + FLOW_SHOT_BONUS;
   return power;
 }
-export function drawPlayers(ctx, players, ball, controlled, time) {
+export function drawPlayers(ctx, players, ball, controlled, time, switchT) {
   const sorted = [...players].sort((a, b) => a.y - b.y);
   for (const p of sorted) {
     const team = TEAMS[p.team];
@@ -285,18 +351,27 @@ export function drawPlayers(ctx, players, ball, controlled, time) {
     ctx.ellipse(p.x, p.y + 10, 12, 5, 0, 0, Math.PI * 2);
     ctx.fill();
     if (p === controlled) {
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 2;
+      // Foot ring plus the player's name, flashing briefly after a switch,
+      // so the controlled player is obvious at a glance.
+      const sinceSwitch = switchT ? time - switchT : 9999;
+      const flashing = sinceSwitch < 700;
+      const pulse = flashing ? 0.55 + 0.45 * Math.sin(time / 70) : 1;
+      ctx.save();
+      ctx.globalAlpha = pulse;
+      ctx.strokeStyle = '#ffd166';
+      ctx.lineWidth = flashing ? 4 : 3;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, PLAYER_RADIUS + 5, 0, Math.PI * 2);
+      ctx.ellipse(p.x, p.y + 10, PLAYER_RADIUS + 7, 7, 0, 0, Math.PI * 2);
       ctx.stroke();
       ctx.fillStyle = '#ffffff';
-      ctx.beginPath();
-      ctx.moveTo(p.x, p.y - PLAYER_RADIUS - 12);
-      ctx.lineTo(p.x - 6, p.y - PLAYER_RADIUS - 20);
-      ctx.lineTo(p.x + 6, p.y - PLAYER_RADIUS - 20);
-      ctx.closePath();
-      ctx.fill();
+      ctx.font = 'bold 12px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.strokeStyle = 'rgba(0,0,0,0.8)';
+      ctx.lineWidth = 3;
+      ctx.strokeText(p.name, p.x, p.y - PLAYER_RADIUS - 12);
+      ctx.fillText(p.name, p.x, p.y - PLAYER_RADIUS - 12);
+      ctx.restore();
     }
     ctx.fillStyle = team.shirt;
     ctx.beginPath();

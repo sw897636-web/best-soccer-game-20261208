@@ -13,7 +13,14 @@ export function createBall() {
     lastTouch: null,
     passTarget: null,
     isShot: false,
+    // Per-shot keeper error: the goalkeeper guesses where the shot arrives
+    // and is sometimes wrong, so on-target shots can still beat them.
+    gkError: 0,
     trail: [],
+    prevX: PITCH.x + PITCH.w / 2,
+    // Set on the frame the ball crosses a goal line between the posts:
+    // { side: 'left'|'right', high: boolean } — judged on that frame only.
+    crossed: null,
   };
   function resetToCenter() {
     ball.x = PITCH.x + PITCH.w / 2;
@@ -26,6 +33,8 @@ export function createBall() {
     ball.passTarget = null;
     ball.isShot = false;
     ball.trail.length = 0;
+    ball.crossed = null;
+    ball.prevX = ball.x;
   }
   function place(x, y, teamKey) {
     ball.x = x;
@@ -38,6 +47,8 @@ export function createBall() {
     ball.passTarget = null;
     ball.isShot = false;
     ball.lastTouch = teamKey || null;
+    ball.crossed = null;
+    ball.prevX = ball.x;
   }
   function kick(tx, ty, power, lift, kicker) {
     const dx = tx - ball.x;
@@ -49,6 +60,7 @@ export function createBall() {
     ball.carrier = null;
     ball.passTarget = null;
     ball.isShot = power >= 12;
+    if (ball.isShot) ball.gkError = (Math.random() - 0.5) * 70;
     if (kicker) ball.lastTouch = kicker.team;
   }
   function passTo(target, kicker) {
@@ -75,34 +87,50 @@ export function createBall() {
     ball.passTarget = null;
     ball.isShot = false;
   }
-  function update() {
+  function update(frameScale) {
+    const f = frameScale || 1;
+    ball.crossed = null;
     if (ball.carrier) {
       const p = ball.carrier;
       const fx = p.faceX;
       const fy = p.faceY;
-      ball.x = p.x + fx * 16;
-      ball.y = p.y + fy * 16;
+      // Slightly ahead of the carrier's foot so the ball never sits inside them.
+      ball.x = p.x + fx * 18;
+      ball.y = p.y + fy * 18;
       ball.z = 0;
       ball.vx = 0;
       ball.vy = 0;
+      ball.prevX = ball.x;
       return;
     }
     ball.trail.push({ x: ball.x, y: ball.y, z: ball.z });
     if (ball.trail.length > 10) ball.trail.shift();
-    ball.x += ball.vx;
-    ball.y += ball.vy;
-    ball.z += ball.vz;
-    if (ball.z > 0) ball.vz -= 0.45;
+    ball.prevX = ball.x;
+    ball.x += ball.vx * f;
+    ball.y += ball.vy * f;
+    ball.z += ball.vz * f;
+    if (ball.z > 0) ball.vz -= 0.45 * f;
     if (ball.z <= 0) {
       ball.z = 0;
       ball.vz = 0;
     }
     const friction = ball.z > 0 ? 0.995 : 0.982;
-    ball.vx *= friction;
-    ball.vy *= friction;
+    const decay = Math.pow(friction, f);
+    ball.vx *= decay;
+    ball.vy *= decay;
     if (Math.hypot(ball.vx, ball.vy) < 0.12) {
       ball.vx = 0;
       ball.vy = 0;
+    }
+    // Judge the goal line on the crossing frame only: a ball that is over the
+    // crossbar as it crosses is a goal kick, never a goal once it drops.
+    const cy = PITCH.y + PITCH.h / 2;
+    if (Math.abs(ball.y - cy) < GOAL_MOUTH / 2) {
+      if (ball.prevX >= PITCH.x && ball.x < PITCH.x) {
+        ball.crossed = { side: 'left', high: ball.z >= CROSSBAR_Z };
+      } else if (ball.prevX <= PITCH.x + PITCH.w && ball.x > PITCH.x + PITCH.w) {
+        ball.crossed = { side: 'right', high: ball.z >= CROSSBAR_Z };
+      }
     }
   }
   function checkGoal() {
