@@ -15,8 +15,33 @@ export function createInput(canvas) {
     Space: 'shoot',
     Enter: 'start', NumpadEnter: 'start',
     KeyR: 'restart', KeyP: 'pause', Escape: 'pause',
+    KeyM: 'mute',
     Tab: 'switch', KeyC: 'switch',
   };
+  // A short arrow-key tap can press and release inside one frame, so the held
+  // keys alone would drop it. Keep the last tap latched until one frame reads it.
+  const pendingMove = new Set();
+  const touchTarget = { active: false, x: 0, y: 0 };
+  let autoVector = null;
+  let lastActivityAt = Date.now();
+  let pointerDownAt = 0;
+  let pointerDownX = 0;
+  let pointerDownY = 0;
+  let pointerDragging = false;
+  function markActivity() {
+    lastActivityAt = Date.now();
+  }
+  function toGameCoords(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    // The canvas is letterboxed with object-fit: contain, so the drawn game
+    // is smaller than the element box: subtract the bars on each side first.
+    const scale = Math.min(rect.width / canvas.width, rect.height / canvas.height);
+    const shownW = canvas.width * scale;
+    const shownH = canvas.height * scale;
+    const offsetX = rect.left + (rect.width - shownW) / 2;
+    const offsetY = rect.top + (rect.height - shownH) / 2;
+    return { x: (clientX - offsetX) / scale, y: (clientY - offsetY) / scale };
+  }
   function codeToAction(code) {
     return keyMap[code] || null;
   }
@@ -24,8 +49,13 @@ export function createInput(canvas) {
     const action = codeToAction(e.code);
     if (action) {
       e.preventDefault();
+      markActivity();
       if (!keys.has(action)) pressed.add(action);
       keys.add(action);
+      if (action === 'up' || action === 'down' || action === 'left' || action === 'right') {
+        pendingMove.add(action);
+        touchTarget.active = false;
+      }
     }
   });
   window.addEventListener('keyup', (e) => {
@@ -34,28 +64,90 @@ export function createInput(canvas) {
   });
   window.addEventListener('blur', () => keys.clear());
   canvas.addEventListener('pointerdown', (e) => {
-    const rect = canvas.getBoundingClientRect();
-    const scaleX = canvas.width / rect.width;
-    const scaleY = canvas.height / rect.height;
-    mouse.x = (e.clientX - rect.left) * scaleX;
-    mouse.y = (e.clientY - rect.top) * scaleY;
-    mouse.clickX = mouse.x;
-    mouse.clickY = mouse.y;
+    markActivity();
+    const pos = toGameCoords(e.clientX, e.clientY);
+    pointerDownAt = Date.now();
+    pointerDownX = pos.x;
+    pointerDownY = pos.y;
+    pointerDragging = false;
+    mouse.x = pos.x;
+    mouse.y = pos.y;
+  });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!pointerDownAt) return;
+    const pos = toGameCoords(e.clientX, e.clientY);
+    mouse.x = pos.x;
+    mouse.y = pos.y;
+    // Dragging steers the player like a virtual joystick: keep running there.
+    if (Math.hypot(pos.x - pointerDownX, pos.y - pointerDownY) > 24) {
+      pointerDragging = true;
+      touchTarget.active = true;
+      touchTarget.x = pos.x;
+      touchTarget.y = pos.y;
+    }
+  });
+  canvas.addEventListener('pointerup', (e) => {
+    if (!pointerDownAt) return;
+    const pos = toGameCoords(e.clientX, e.clientY);
+    const heldMs = Date.now() - pointerDownAt;
+    const moved = Math.hypot(pos.x - pointerDownX, pos.y - pointerDownY);
+    pointerDownAt = 0;
+    if (pointerDragging || heldMs > 300 || moved > 15) {
+      // A drag or long press is a run order, not a click.
+      touchTarget.active = true;
+      touchTarget.x = pos.x;
+      touchTarget.y = pos.y;
+      return;
+    }
+    mouse.x = pos.x;
+    mouse.y = pos.y;
+    mouse.clickX = pos.x;
+    mouse.clickY = pos.y;
     mouse.clicked = true;
   });
   function moveVector() {
     let x = 0;
     let y = 0;
-    if (keys.has('left')) x -= 1;
-    if (keys.has('right')) x += 1;
-    if (keys.has('up')) y -= 1;
-    if (keys.has('down')) y += 1;
+    if (keys.has('left') || pendingMove.has('left')) x -= 1;
+    if (keys.has('right') || pendingMove.has('right')) x += 1;
+    if (keys.has('up') || pendingMove.has('up')) y -= 1;
+    if (keys.has('down') || pendingMove.has('down')) y += 1;
+    // The latch is read once: a tap that landed between frames still moves
+    // the player for exactly one frame instead of vanishing.
+    pendingMove.clear();
     if (x !== 0 && y !== 0) {
       const len = Math.hypot(x, y);
       x /= len;
       y /= len;
     }
-    return { x, y };
+    if (x !== 0 || y !== 0) return { x, y };
+    if (autoVector) return { x: autoVector.x, y: autoVector.y };
+    return { x: 0, y: 0 };
+  }
+  function getTouchTarget() {
+    return touchTarget;
+  }
+  function clearTouchTarget() {
+    touchTarget.active = false;
+  }
+  function setTouchTarget(x, y) {
+    touchTarget.active = true;
+    touchTarget.x = x;
+    touchTarget.y = y;
+  }
+  function setAutoVector(x, y) {
+    autoVector = x === null ? null : { x, y };
+  }
+  function idleMs() {
+    return Date.now() - lastActivityAt;
+  }
+  function clearStale() {
+    pressed.clear();
+    mouse.clicked = false;
+    pendingMove.clear();
+    touchTarget.active = false;
+    autoVector = null;
+    lastActivityAt = Date.now();
   }
   function consumeClick() {
     if (!mouse.clicked) return null;
@@ -70,5 +162,8 @@ export function createInput(canvas) {
   function isDown(action) {
     return keys.has(action);
   }
-  return { moveVector, consumeClick, consumePress, isDown, mouse };
+  return {
+    moveVector, consumeClick, consumePress, isDown, mouse,
+    getTouchTarget, clearTouchTarget, setTouchTarget, setAutoVector, idleMs, clearStale,
+  };
 }

@@ -79,5 +79,8 @@ export function createAudio() {
     muted = !muted;
     return muted;
   }
-  return { ensure, kickSound, passSound, whistleSound, cheerSound, toggleMute };
+  function isMuted() {
+    return muted;
+  }
+  return { ensure, kickSound, passSound, whistleSound, cheerSound, toggleMute, isMuted };
 }
