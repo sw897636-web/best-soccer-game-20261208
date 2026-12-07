@@ -94,9 +94,10 @@ export function createBall() {
       const p = ball.carrier;
       const fx = p.faceX;
       const fy = p.faceY;
-      // Slightly ahead of the carrier's foot so the ball never sits inside them.
-      ball.x = p.x + fx * 18;
-      ball.y = p.y + fy * 18;
+      // Slightly ahead of the carrier's foot so the ball never sits inside
+      // them: a full player radius plus a ball radius clear (22, not 18).
+      ball.x = p.x + fx * 22;
+      ball.y = p.y + fy * 22;
       ball.z = 0;
       ball.vx = 0;
       ball.vy = 0;
@@ -132,13 +133,6 @@ export function createBall() {
         ball.crossed = { side: 'right', high: ball.z >= CROSSBAR_Z };
       }
     }
-  }
-  function checkGoal() {
-    const cy = PITCH.y + PITCH.h / 2;
-    if (ball.z >= CROSSBAR_Z) return null;
-    if (ball.x <= PITCH.x - 4 && Math.abs(ball.y - cy) < GOAL_MOUTH / 2) return 'away';
-    if (ball.x >= PITCH.x + PITCH.w + 4 && Math.abs(ball.y - cy) < GOAL_MOUTH / 2) return 'home';
-    return null;
   }
   function checkOut() {
     const cy = PITCH.y + PITCH.h / 2;
@@ -189,5 +183,5 @@ export function createBall() {
     ctx.arc(bx + 3.5 * scale, by - 4 * scale, 1.6, 0, Math.PI * 2);
     ctx.fill();
   }
-  return { ball, resetToCenter, place, kick, passTo, attachTo, update, checkGoal, checkOut, draw };
+  return { ball, resetToCenter, place, kick, passTo, attachTo, update, checkOut, draw };
 }

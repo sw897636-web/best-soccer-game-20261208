@@ -31,6 +31,13 @@ export function createMatch() {
     muted: false,
     autoActT: 0,
     lastTick: 0,
+    // Stall fallback: the carrier the anchor follows, how long it has barely
+    // moved, and where the anchor was set. A carrier stuck in one spot for
+    // over 3 seconds is forced to pass or clear, so play can never freeze.
+    stallWho: null,
+    stallT: 0,
+    stallX: 0,
+    stallY: 0,
   };
   function nowMs() {
     return typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -50,6 +57,8 @@ export function createMatch() {
     match.paused = false;
     match.graceT = KICKOFF_GRACE_SECONDS;
     match.autoActT = 0;
+    match.stallWho = null;
+    match.stallT = 0;
     match.kickoffTeam = 'home';
     resetPositions(players, 'home');
     ballApi.resetToCenter();
@@ -64,6 +73,8 @@ export function createMatch() {
     match.kickoffTeam = teamKey;
     match.graceT = KICKOFF_GRACE_SECONDS;
     match.autoActT = 0;
+    match.stallWho = null;
+    match.stallT = 0;
     resetPositions(players, teamKey);
     ballApi.resetToCenter();
     const fw = players.find((p) => p.team === teamKey && p.role === 'FW');
@@ -129,6 +140,24 @@ export function createMatch() {
     ballApi.passTo(target, p);
     audio.passSound();
     return true;
+  }
+  function playerPassTo(p, target) {
+    // A pass to a named team-mate (the keeper's chosen outlet): no
+    // re-picking, so the ball goes where the distributor decided.
+    if (!target) return false;
+    match.lastPass = target.name;
+    ballApi.passTo(target, p);
+    audio.passSound();
+    return true;
+  }
+  function playerClear(p) {
+    // A long kick upfield to midfield when no team-mate is open. Power 11
+    // stays under the shot threshold, so this is a clearance, never a shot.
+    const dir = TEAMS[p.team].attackDir;
+    const tx = PITCH.x + PITCH.w * (dir > 0 ? 0.62 : 0.38);
+    const ty = PITCH.y + PITCH.h / 2 + (Math.random() - 0.5) * 160;
+    ballApi.kick(tx, ty, 11, 5, p);
+    audio.kickSound(1);
   }
   function playerShoot(p, tx, ty) {
     let target = tx !== undefined ? { x: tx, y: ty } : shootTarget(p);
@@ -240,7 +269,9 @@ export function createMatch() {
     // and, when pressed, passes back instead of losing it at kickoff.
     const idle = input.idleMs ? input.idleMs() > IDLE_AUTO_SECONDS * 1000 : false;
     const homeCarrier = ball.carrier && ball.carrier.team === 'home' ? ball.carrier : null;
-    if (idle && homeCarrier) {
+    // The keeper is not an outfield carrier: an idle keeper distributes by
+    // the goalkeeper rule in updatePlayers instead of dribbling upfield.
+    if (idle && homeCarrier && homeCarrier.role !== 'GK') {
       match.autoActT += dt;
       const dir = TEAMS.home.attackDir;
       const goalX = PITCH.x + PITCH.w;
@@ -261,14 +292,51 @@ export function createMatch() {
       if (input.setAutoVector) input.setAutoVector(null);
     }
     updatePlayers(players, ball, input, match.controlled, hasBallHome, dt, f);
+    // The carrier's AI decisions: a keeper distributing, an outfield player
+    // passing or shooting. This runs for either team — the home keeper's
+    // distribution flag is only ever set while the player is idle.
     const carrier = ball.carrier;
-    if (carrier && carrier.team === 'away') {
-      if (carrier.aiShoot) {
+    if (carrier) {
+      if (carrier.aiClear) {
+        carrier.aiClear = false;
+        playerClear(carrier);
+      } else if (carrier.aiShoot) {
         carrier.aiShoot = false;
         playerShoot(carrier);
       } else if (carrier.aiPass) {
         carrier.aiPass = false;
-        playerPass(carrier);
+        const target = carrier.aiPassTarget || null;
+        carrier.aiPassTarget = null;
+        if (target) playerPassTo(carrier, target);
+        else playerPass(carrier);
+      }
+    }
+    // Global stall fallback: any outfield carrier who has barely moved for
+    // more than 3 seconds is forced to pass, or clear long when nobody is
+    // open. (Keepers have their own stricter ~1 second distribution rule
+    // and are exempt here.) A home carrier only counts while idle, so an
+    // active player standing still with the ball is never robbed of it.
+    const stallCarrier = ball.carrier;
+    if (!stallCarrier || stallCarrier.role === 'GK') {
+      match.stallWho = null;
+      match.stallT = 0;
+    } else if (match.stallWho !== stallCarrier) {
+      match.stallWho = stallCarrier;
+      match.stallT = 0;
+      match.stallX = stallCarrier.x;
+      match.stallY = stallCarrier.y;
+    } else if (Math.hypot(stallCarrier.x - match.stallX, stallCarrier.y - match.stallY) > 12) {
+      match.stallT = 0;
+      match.stallX = stallCarrier.x;
+      match.stallY = stallCarrier.y;
+    } else {
+      match.stallT += dt;
+      const stallIdle = stallCarrier.team !== 'home' || (input.idleMs ? input.idleMs() > 500 : true);
+      if (match.stallT > 3 && stallIdle) {
+        match.stallT = 0;
+        match.stallX = stallCarrier.x;
+        match.stallY = stallCarrier.y;
+        if (!playerPass(stallCarrier)) playerClear(stallCarrier);
       }
     }
     ballApi.update(f);
@@ -277,6 +345,14 @@ export function createMatch() {
       if (trapper) {
         const wasPass = ball.passTarget === trapper;
         ballApi.attachTo(trapper);
+        // A keeper gaining the ball — smothering a shot, or smothering a
+        // loose ball at their feet — gets a tackle shield that outlasts
+        // their distribution hold (~1.2s at most). Without it the attacker
+        // standing point-blank wins the ball straight back before the
+        // keeper can distribute, and the save becomes a goal. The shield
+        // is not only for shots: a keeper trapping a loose ball is just as
+        // exposed, and a shot save is only one way they gain it.
+        if (trapper.role === 'GK') match.shieldT = 1.5;
         if (wasPass && trapper.team === ball.lastTouch) {
           match.flow = Math.min(5, match.flow + 1);
           match.passes += 1;
@@ -290,7 +366,10 @@ export function createMatch() {
       tackler.aiPause = 20;
       oldCarrier.tackleCooldown = 60;
       tackler.tackleCooldown = 30;
-      match.shieldT = 1.0;
+      // A keeper winning the ball by tackling gets the long shield too:
+      // they still need their ~1.2s distribution hold, and the attacker
+      // they took it from is standing right there.
+      match.shieldT = tackler.role === 'GK' ? 1.5 : 1.0;
       if (oldCarrier.team !== tackler.team) match.flow = 0;
     }
     // The goal line is judged on the crossing frame only: a ball over the
@@ -305,13 +384,6 @@ export function createMatch() {
       match.score[crossGoalTeam] += 1;
       celebrateGoal(crossGoalTeam);
       doKickoff(crossGoalTeam === 'home' ? 'away' : 'home');
-      return;
-    }
-    const goalTeam = ballApi.checkGoal();
-    if (goalTeam) {
-      match.score[goalTeam] += 1;
-      celebrateGoal(goalTeam);
-      doKickoff(goalTeam === 'home' ? 'away' : 'home');
       return;
     }
     const out = ballApi.checkOut();

@@ -75,12 +75,14 @@ export function drawScoreboard(ctx, match) {
   void MATCH_SECONDS;
 }
 export function drawBanner(ctx, text, sub, progress) {
-  const w = 520;
-  const h = 110;
+  // Smaller and higher than the old banner, so it covers less of the pitch,
+  // and the fade reaches exactly 0 before the banner clears — no
+  // semi-transparent box left behind while it fades out.
+  const w = 440;
+  const h = 84;
   const x = (VIEW_W - w) / 2;
-  // High on the pitch, clear of the pause panel at the bottom.
-  const y = 130;
-  const alpha = progress < 0.15 ? progress / 0.15 : progress > 0.8 ? (1 - progress) / 0.2 : 1;
+  const y = 98;
+  const alpha = progress < 0.1 ? progress / 0.1 : progress > 0.6 ? Math.max(0, (0.95 - progress) / 0.35) : 1;
   ctx.save();
   ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
   ctx.fillStyle = 'rgba(10,20,14,0.92)';
@@ -91,13 +93,13 @@ export function drawBanner(ctx, text, sub, progress) {
   roundRect(ctx, x, y, w, h, 14);
   ctx.stroke();
   ctx.fillStyle = '#ffd166';
-  ctx.font = 'bold 52px sans-serif';
+  ctx.font = 'bold 40px sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(text, VIEW_W / 2, y + 42);
+  ctx.fillText(text, VIEW_W / 2, y + 32);
   ctx.fillStyle = '#ffffff';
-  ctx.font = '20px sans-serif';
-  ctx.fillText(sub, VIEW_W / 2, y + 84);
+  ctx.font = '16px sans-serif';
+  ctx.fillText(sub, VIEW_W / 2, y + 64);
   ctx.restore();
 }
 export function drawTitle(ctx, time) {
