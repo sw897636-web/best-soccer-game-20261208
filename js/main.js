@@ -4,7 +4,7 @@ import { VIEW_W, VIEW_H, PITCH } from './config.js';
 import { createInput } from './input.js';
 import { createMatch } from './game.js';
 import { drawPitch } from './pitch.js';
-import { drawPlayers } from './players.js';
+import { drawPlayers, pickControlled } from './players.js';
 import { drawCrowd } from './crowd.js';
 import { drawConfetti } from './crowd.js';
 import { drawScoreboard, drawBanner, drawTitle, drawFullTime, drawPaused } from './scoreboard.js';
@@ -57,8 +57,16 @@ function frame(now) {
 function draw(now) {
   drawCrowd(ctx, crowd, now);
   drawPitch(ctx, now);
-  drawPlayers(ctx, players, ball, match.controlled, now, match.switchT);
-  if (ballApi) ballApi.draw(ctx);
+  // A carried ball is drawn after its carrier, so it sits on top of the
+  // player instead of hiding behind them; a loose ball is drawn first, so
+  // players running onto it read as standing over the ball.
+  if (ball.carrier) {
+    drawPlayers(ctx, players, ball, match.controlled, now, match.switchT);
+    if (ballApi) ballApi.draw(ctx);
+  } else {
+    if (ballApi) ballApi.draw(ctx);
+    drawPlayers(ctx, players, ball, match.controlled, now, match.switchT);
+  }
   drawConfetti(ctx, particles);
   drawScoreboard(ctx, match);
   if (match.banner) {
@@ -97,6 +105,46 @@ window.__soccer = {
   get touchState() {
     const t = input.getTouchTarget();
     return { active: t.active, x: t.x, y: t.y, idleMs: input.idleMs() };
+  },
+  // Test hook: a full snapshot for standstill detection — ball plus every
+  // player's rounded position, so a frozen field is visible from outside.
+  snapshot() {
+    return {
+      state: match.state,
+      score: { home: match.score.home, away: match.score.away },
+      secondsLeft: match.secondsLeft,
+      // Tackle protection timers, so a test can tell a shielded keeper
+      // from an unshielded one when the ball changes hands.
+      shieldT: match.shieldT,
+      graceT: match.graceT,
+      ball: { x: Math.round(ball.x), y: Math.round(ball.y), carrier: ball.carrier ? ball.carrier.name : null },
+      players: players.map((p) => ({ n: p.name, x: Math.round(p.x), y: Math.round(p.y) })),
+    };
+  },
+  // Test hook: the goalkeepers' hold timers, so a distribution (or a
+  // tackle) can be told apart from the stall fallback in a test.
+  gkState() {
+    return players.filter((p) => p.role === 'GK').map((p) => ({
+      name: p.name, team: p.team, x: Math.round(p.x), y: Math.round(p.y),
+      hasBall: ball.carrier === p, holdT: +(p.gkHoldT || 0).toFixed(2),
+      holdAt: p.gkHoldAt, locked: !!p.gkHoldAtLocked,
+    }));
+  },
+  // Test hook (like debugGoal): give the ball to a named player in place,
+  // so the keeper-distribution rule can be checked directly. holdSeconds
+  // overrides the keeper's normal ~1 second hold (a long hold lets a
+  // tackle be checked before the keeper distributes).
+  giveBall(team, role, holdSeconds) {
+    const p = players.find((q) => q.team === (team || 'away') && q.role === (role || 'GK'));
+    if (!p) return null;
+    ballApi.attachTo(p);
+    p.gkHoldT = 0;
+    if (holdSeconds !== undefined && p.role === 'GK') {
+      p.gkHoldAt = holdSeconds;
+      p.gkHoldAtLocked = true;
+    }
+    match.controlled = pickControlled(players, ball);
+    return p.name;
   },
   // Test hook (like debugGoal): a high shot crossing the goal line, to check
   // it is ruled a goal kick and never a goal once it drops.

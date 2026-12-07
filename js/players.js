@@ -3,7 +3,8 @@
 import {
   PITCH, PLAYER_RADIUS, BASE_SPEED, SPRINT_MULT, STAMINA_DRAIN, STAMINA_REGEN,
   STAMINA_FLOOR, TEAMS, FORMATIONS, PLAYER_NAMES, SHOT_SPEED, FLOW_SHOT_BONUS,
-  GOAL_MOUTH, GK_SAVE_RADIUS, GK_INTERCEPT_RANGE, MIN_PLAYER_GAP,
+  GOAL_MOUTH, GK_SAVE_RADIUS, GK_INTERCEPT_RANGE, MIN_PLAYER_GAP, IDLE_AUTO_SECONDS,
+  PRESS_SPEED,
 } from './config.js';
 export function createTeams() {
   const players = [];
@@ -31,6 +32,15 @@ export function createTeams() {
       controlled: false,
       tackleCooldown: 0,
       aiPause: 0,
+      aiPass: false,
+      aiShoot: false,
+      aiClear: false,
+      aiPassTarget: null,
+      // Goalkeeper distribution: how long this keeper has held the ball,
+      // and the hold limit for this catch (set when the catch happens).
+      gkHoldT: 0,
+      gkHoldAt: 1,
+      gkHoldAtLocked: false,
     };
   }
   const roles = ['GK', 'DF', 'DF2', 'MF', 'FW'];
@@ -61,11 +71,12 @@ export function resetPositions(players, kickoffTeam) {
     mf.y = PITCH.y + PITCH.h / 2;
   }
 }
-export function nearestToBall(players, ball, teamKey) {
+export function nearestToBall(players, ball, teamKey, exclude) {
   let best = null;
   let bestD = Infinity;
   for (const p of players) {
     if (teamKey && p.team !== teamKey) continue;
+    if (exclude && p === exclude) continue;
     const d = Math.hypot(p.x - ball.x, p.y - ball.y);
     if (d < bestD) {
       bestD = d;
@@ -83,9 +94,9 @@ function clampToPitch(p) {
   p.x = Math.max(PITCH.x - 6, Math.min(PITCH.x + PITCH.w + 6, p.x));
   p.y = Math.max(PITCH.y - 6, Math.min(PITCH.y + PITCH.h + 6, p.y));
 }
-function movePlayer(p, dx, dy, sprint, f) {
+function movePlayer(p, dx, dy, sprint, f, mult) {
   const scale = f || 1;
-  let speed = BASE_SPEED * scale;
+  let speed = BASE_SPEED * scale * (mult || 1);
   p.sprinting = false;
   if (sprint && p.stamina > STAMINA_FLOOR) {
     speed *= SPRINT_MULT;
@@ -120,7 +131,7 @@ function steerToward(p, tx, ty, speedScale, sprint, f) {
     p.vy *= decay;
     return;
   }
-  movePlayer(p, dx / d, dy / d, sprint, f);
+  movePlayer(p, dx / d, dy / d, sprint, f, speedScale);
 }
 function goalkeeperSpot(p, ball) {
   const team = TEAMS[p.team];
@@ -151,6 +162,44 @@ export function updatePlayers(players, ball, input, controlled, hasBallHome, dt,
   }
   const carrier = ball.carrier;
   for (const p of players) {
+    // A goalkeeper with the ball never reaches the dribble/pass/shoot code
+    // below (the old GK branch ended in `continue`), so a keeper who caught
+    // the ball held it forever while everyone else stood in support spots.
+    // The keeper now stands still — no chasing their own ball, so a presser
+    // can close in and tackle them like any other carrier — holds the ball
+    // for about a second, then distributes: a short pass to the most open
+    // defender, or a long kick upfield when nobody is open. The home keeper
+    // only distributes on a hold while the player is idle; an active player
+    // keeps control of their keeper.
+    if (p.role === 'GK') {
+      if (ball.carrier !== p) {
+        p.gkHoldT = 0;
+        p.gkHoldAtLocked = false;
+      } else {
+        const decay = Math.pow(0.7, f);
+        p.vx *= decay;
+        p.vy *= decay;
+        const idle = p.team !== 'home' || (input.idleMs ? input.idleMs() > 500 : true);
+        if (idle) {
+          if (p.gkHoldT <= 0 && !p.gkHoldAtLocked) p.gkHoldAt = 0.8 + Math.random() * 0.4;
+          p.gkHoldT += dt;
+          if (p.gkHoldT >= p.gkHoldAt) {
+            p.gkHoldT = 0;
+            p.gkHoldAtLocked = false;
+            const target = gkPassTarget(players, p);
+            if (target) {
+              p.aiPass = true;
+              p.aiPassTarget = target;
+            } else {
+              p.aiClear = true;
+            }
+          }
+        } else {
+          p.gkHoldT = 0;
+        }
+        continue;
+      }
+    }
     if (p === controlled) continue;
     if (p.role === 'GK') {
       const spot = goalkeeperSpot(p, ball);
@@ -180,9 +229,20 @@ export function updatePlayers(players, ball, input, controlled, hasBallHome, dt,
     }
     const myTeamHasBall = carrier && carrier.team === p.team;
     if (!carrier) {
-      const closest = nearestToBall(players, ball, p.team);
+      // While idle, the controlled player presses too (see the idle press
+      // below), so the AI chase decision ignores them: otherwise the
+      // nearest AI would defer to the controlled player and nobody would
+      // press. When the player is active, the old rule stands — the AI
+      // defers to the player they control.
+      const idle = input.idleMs ? input.idleMs() > 500 : false;
+      const skip = idle && p.team === 'home' ? controlled : null;
+      const closest = nearestToBall(players, ball, p.team, skip);
       if (closest === p) {
-        steerToward(p, ball.x, ball.y, 1, true, f);
+        // Pressing players get a small speed edge over the carrier
+        // (PRESS_SPEED): a defender closing down must be able to run a
+        // carrier down from behind, or a breakaway is unstoppable and
+        // the match turns into a shooting gallery.
+        steerToward(p, ball.x, ball.y, PRESS_SPEED, true, f);
       } else {
         const spot = supportSpot(p, ball, false);
         steerToward(p, spot.x, spot.y, 1, false, f);
@@ -198,9 +258,22 @@ export function updatePlayers(players, ball, input, controlled, hasBallHome, dt,
       const lane = p.role === 'FW' ? 60 : 0;
       steerToward(p, spot.x + TEAMS[p.team].attackDir * lane, spot.y, 1, false, f);
     } else {
-      const closest = nearestToBall(players, ball, p.team);
+      // Second presser while idle: same exclusion as the loose-ball chase
+      // above — the controlled player presses on their own, so the nearest
+      // AI presses as well instead of deferring to them. A breakaway then
+      // faces two pressers, not one chaser from behind at equal speed.
+      const idle = input.idleMs ? input.idleMs() > 500 : false;
+      const skip = idle && p.team === 'home' ? controlled : null;
+      const closest = nearestToBall(players, ball, p.team, skip);
       if (closest === p) {
-        steerToward(p, ball.x, ball.y, 1, true, f);
+        // Press the carrier, not the ball: the ball rides 22px ahead of the
+        // carrier's feet, and a presser steering at the ball stops on it 22px
+        // away — outside the 19px tackle ring — and then just shadows the
+        // carrier all the way to the box without ever tackling. Steering at
+        // the carrier closes to contact, so tackles land on arrival exactly
+        // as they did when the ball rode 18px ahead (inside the ring).
+        const tgt = ball.carrier || ball;
+        steerToward(p, tgt.x, tgt.y, PRESS_SPEED, true, f);
       } else {
         const spot = supportSpot(p, ball, false);
         steerToward(p, spot.x, spot.y, 1, false, f);
@@ -208,9 +281,20 @@ export function updatePlayers(players, ball, input, controlled, hasBallHome, dt,
     }
   }
   if (controlled) {
+    // Idle press: no input for half a second and not carrying the ball — the
+    // controlled player would otherwise stand still while the other team
+    // walks to the box, and no AI presses either, because the nearest
+    // player to the ball is the controlled one. So an idle controlled
+    // player presses the carrier (or chases a loose ball) at a sprint, like
+    // any AI presser. The moment the player gives input, control is theirs
+    // again; an idle carrier is handled by idle auto-play, not here.
+    const idleCtl = input.idleMs ? input.idleMs() > IDLE_AUTO_SECONDS * 1000 : false;
     // Tap-to-run: a touch target steers the controlled player until reached.
     const touch = input.getTouchTarget ? input.getTouchTarget() : null;
-    if (touch && touch.active) {
+    if (idleCtl && ball.carrier !== controlled) {
+      const tgt = ball.carrier || ball;
+      steerToward(controlled, tgt.x, tgt.y, PRESS_SPEED, true, f);
+    } else if (touch && touch.active) {
       const dx = touch.x - controlled.x;
       const dy = touch.y - controlled.y;
       const d = Math.hypot(dx, dy);
@@ -273,6 +357,33 @@ function aiDribble(p, players, ball, f) {
   const open = Math.sin(Date.now() / 900 + p.number) * 40;
   steerToward(p, goal.x, goal.y + open, 1, pressure < 60, scale);
 }
+function gkPassTarget(players, gk) {
+  // The most open defender: nearest opponent far away wins, nearer wins ties.
+  // A defender is only a safe outlet when genuinely open — the nearest
+  // opponent 80px away or more. A defender with a presser 30px away is
+  // tackled the instant they trap the keeper's pass, point-blank in front
+  // of their own goal, so the keeper kicks long instead.
+  let best = null;
+  let bestScore = -Infinity;
+  let bestOpen = 0;
+  const oppTeam = gk.team === 'home' ? 'away' : 'home';
+  for (const p of players) {
+    if (p.team !== gk.team || p === gk) continue;
+    if (p.role !== 'DF' && p.role !== 'DF2') continue;
+    const dist = Math.hypot(p.x - gk.x, p.y - gk.y);
+    if (dist < 30 || dist > 520) continue;
+    const opp = nearestToBall(players, p, oppTeam);
+    const open = opp ? Math.hypot(opp.x - p.x, opp.y - p.y) : 999;
+    const score = Math.min(open, 120) - dist * 0.25;
+    if (score > bestScore) {
+      bestScore = score;
+      best = p;
+      bestOpen = open;
+    }
+  }
+  if (best && bestOpen >= 80) return best;
+  return null;
+}
 export function tryTrap(players, ball) {
   if (ball.carrier || ball.z > 14) return null;
   const speed = Math.hypot(ball.vx, ball.vy);
@@ -293,7 +404,15 @@ export function tryTackles(players, ball) {
   for (const p of players) {
     if (p.team === carrier.team || p.tackleCooldown > 0) continue;
     const d = Math.hypot(p.x - carrier.x, p.y - carrier.y);
-    if (d < 19) {
+    // A presser steers at the ball, which rides 22px ahead of the carrier's
+    // feet, and stops on it — so measuring only the distance to the
+    // carrier's centre lets a carrier never be tackled: the presser parks
+    // on the ball 22px away, outside the 19px ring. In the old build the
+    // ball rode 18px ahead, inside the ring, so reaching the ball was a
+    // tackle; with the ball at 22px the same tackle needs the ball-contact
+    // rule too. A tackle lands when the presser reaches the ball itself.
+    const db = Math.hypot(p.x - ball.x, p.y - ball.y);
+    if (d < 19 || db < 16) {
       p.tackleCooldown = 45;
       return p;
     }

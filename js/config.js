@@ -18,6 +18,12 @@ export const PLAYER_RADIUS = 13;
 export const BALL_RADIUS = 7;
 export const BASE_SPEED = 2.7;
 export const SPRINT_MULT = 1.55;
+// Pressing speed edge: a player closing down the ball carrier moves 12%
+// faster than a carrier dribbling. Without it, a presser chasing from
+// behind at exactly the carrier's speed never closes the gap, so a
+// breakaway is unstoppable and the match becomes a shooting gallery.
+// The edge applies to pressers on both teams (see players.js).
+export const PRESS_SPEED = 1.12;
 export const STAMINA_DRAIN = 0.9;
 export const STAMINA_REGEN = 0.35;
 export const STAMINA_FLOOR = 20;

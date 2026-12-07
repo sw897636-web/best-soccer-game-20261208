@@ -60,6 +60,9 @@ export function createInput(canvas) {
   });
   window.addEventListener('keyup', (e) => {
     const action = codeToAction(e.code);
+    // Releasing a key is activity too: without this, a key held down for a
+    // while and then released would read as idle for the whole hold.
+    markActivity();
     if (action) keys.delete(action);
   });
   window.addEventListener('blur', () => keys.clear());
@@ -88,6 +91,7 @@ export function createInput(canvas) {
   });
   canvas.addEventListener('pointerup', (e) => {
     if (!pointerDownAt) return;
+    markActivity();
     const pos = toGameCoords(e.clientX, e.clientY);
     const heldMs = Date.now() - pointerDownAt;
     const moved = Math.hypot(pos.x - pointerDownX, pos.y - pointerDownY);
@@ -139,6 +143,12 @@ export function createInput(canvas) {
     autoVector = x === null ? null : { x, y };
   }
   function idleMs() {
+    // Held input is not idle: a key held down fires keydown only once, so
+    // the clock alone would call a player steering with a held arrow idle
+    // after half a second — and idle auto-play would then pass or shoot
+    // for them, even right after they won the ball. A touch target being
+    // steered to is activity too. Only no input at all counts as idle.
+    if (keys.size > 0 || touchTarget.active) return 0;
     return Date.now() - lastActivityAt;
   }
   function clearStale() {
