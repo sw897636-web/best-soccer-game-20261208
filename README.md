@@ -1,4 +1,6 @@
-[![make.fun](https://make.fun/badge.svg)](https://make.fun/bounty/best-soccer-game-20261207-1600)
+[![make.fun](https://make.fun/badge/best-soccer-game-20261207-1600.svg)](https://make.fun/bounty/best-soccer-game-20261207-1600)
+[![make.fun rank](https://make.fun/badge/best-soccer-game-20261207-1600/sw897636-web/best-soccer-game-20261208/rank.svg)](https://make.fun/bounty/best-soccer-game-20261207-1600)
+[![make.fun reward](https://make.fun/badge/best-soccer-game-20261207-1600/sw897636-web/best-soccer-game-20261208/reward.svg)](https://make.fun/bounty/best-soccer-game-20261207-1600)
 
 # Sunset Street Cup — 5-a-side soccer
 
